@@ -3,15 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds the ovn-kubernetes chart and image for the nvke-cni-ovn-<stream> debs
-# from the dsx-ai-factory/ovn-kubernetes source, pinned to a commit by the lock.
+# from the ovn-kubernetes repository and commit the lock names: stream 2.4.2
+# comes from dsx-ai-factory/ovn-kubernetes, stream 2.4.99 from
+# odacremolbap/ovn-kubernetes.
 #
 # Usage: bundle.sh --version 2.4.2 --dist DIR --lock-dir DIR --crane PATH
 #                  [--arch amd64] [--write-lock]
 #
 # Env: OVN_KUBERNETES_REF is the tag, branch or commit --write-lock locks
-#      (default v<version>, the release tag). OVN_KUBERNETES_REPO names another
-#      GitHub repository. OVN_UBUNTU_BASE_IMAGE overrides the public Ubuntu
-#      runtime base. The source owns the Go builder. OCI_BIN picks docker.
+#      (default v<version>, the release tag). OVN_KUBERNETES_REPO is the GitHub
+#      repository --write-lock locks (default dsx-ai-factory/ovn-kubernetes); a
+#      build reads the repository from the lock and fails if this names another.
+#      OVN_UBUNTU_BASE_IMAGE overrides the public Ubuntu runtime base. The
+#      source owns the Go builder. OCI_BIN picks docker.
 #
 # The lock and archive handling is ../cni-common/bundle-lib.sh.
 
@@ -26,8 +30,6 @@ parse_bundle_args "$@"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "--version must be a chart version such as 2.4.2, got ${VERSION}"
 
-REPO="${OVN_KUBERNETES_REPO:-dsx-ai-factory/ovn-kubernetes}"
-SOURCE_URL="https://github.com/${REPO}.git"
 # Chart tags are named after the stream, and the image is tagged with the
 # commit, so a lock bump is what changes the image the pods ask for.
 IMAGE_REPO="localhost/nvke/ovnkube"
@@ -37,17 +39,26 @@ IMAGE_PREFIX="${IMAGE_REPO%/*}"
 # Base images are pinned by index digest, so a moved tag cannot change the build.
 UBUNTU_BASE_IMAGE="${OVN_UBUNTU_BASE_IMAGE:-docker.io/library/ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55}"
 
-command -v git >/dev/null 2>&1 || die "git is required to fetch the ${REPO} source"
-
-# --write-lock resolves the ref to a commit, the one place a moving ref is read.
-# A build fetches the commit the lock names.
+# --write-lock resolves the ref to a commit, the one place a moving ref is read,
+# and records the repository it came from. A build fetches the commit the lock
+# names from the repository the lock names, so one invocation can build streams
+# locked to different repositories.
 if [[ "$WRITE_LOCK" == true ]]; then
+  REPO="${OVN_KUBERNETES_REPO:-dsx-ai-factory/ovn-kubernetes}"
   REF="${OVN_KUBERNETES_REF:-v${VERSION}}"
 else
+  [[ -f "$LOCK" ]] || die "${LOCK} not found; run 'make lock' first"
+  source_lines="$(awk '$1 == "source" { n++ } END { print n + 0 }' "$LOCK")"
+  [[ "$source_lines" == 1 ]] || die "${LOCK} must have one source line, has ${source_lines}"
+  REPO="$(awk '$1 == "source" { print $2; exit }' "$LOCK")"
+  [[ -z "${OVN_KUBERNETES_REPO:-}" || "$OVN_KUBERNETES_REPO" == "$REPO" ]] ||
+    die "OVN_KUBERNETES_REPO is ${OVN_KUBERNETES_REPO} but ${LOCK} pins ${REPO}; unset it to build from the lock"
   REF="$(lock_value source "$REPO")"
   [[ -n "$REF" ]] || die "${LOCK} has no source line for ${REPO}; run 'make lock' first"
   [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || die "${LOCK} source commit for ${REPO} must be a full sha, got '${REF}'"
 fi
+SOURCE_URL="https://github.com/${REPO}.git"
+command -v git >/dev/null 2>&1 || die "git is required to fetch the ${REPO} source"
 
 # One shallow fetch of that ref. git checks every object against its hash, so the
 # lock pins the commit and its tree: no checksum of a generated archive, whose
@@ -65,18 +76,20 @@ if [[ "$WRITE_LOCK" == false ]]; then
   [[ "$TREE" == "$want_tree" ]] || die "${REPO} ${COMMIT} has tree ${TREE}, the lock pins ${want_tree}"
 fi
 
-# Both arches must pin one commit: the chart's image tag is the commit, and an arch
-# whose lock differs would ship a chart that asks for an image the other arch lacks.
+# Both arches must pin one repository and commit: the chart's image tag is the
+# commit, and an arch whose lock differs would ship a chart that asks for an image
+# the other arch lacks. The other lock's source line is compared whatever
+# repository it names, so a lock moved to another repository is caught too.
 other_arch=amd64
 [[ "$ARCH" == amd64 ]] && other_arch=arm64
 other_lock="${LOCK_DIR}/${other_arch}/${VERSION}.lock"
 if [[ -f "$other_lock" ]]; then
-  other_commit="$(awk -v repo="$REPO" '$1 == "source" && $2 == repo { print $3 }' "$other_lock")"
-  if [[ -n "$other_commit" && "$other_commit" != "$COMMIT" ]]; then
+  other_source="$(awk '$1 == "source" { print $2, $3; exit }' "$other_lock")"
+  if [[ -n "$other_source" && "$other_source" != "${REPO} ${COMMIT}" ]]; then
     if [[ "$WRITE_LOCK" == true ]]; then
-      echo "${CNI}: note: ${other_arch} pins ${other_commit}; lock it too with OVN_KUBERNETES_REF=${COMMIT}" >&2
+      echo "${CNI}: note: ${other_arch} pins ${other_source}; lock it too with OVN_KUBERNETES_REPO=${REPO} OVN_KUBERNETES_REF=${COMMIT}" >&2
     else
-      die "${ARCH} pins ${COMMIT} but ${other_arch} pins ${other_commit}; run make lock for both with one OVN_KUBERNETES_REF"
+      die "${ARCH} pins ${REPO} ${COMMIT} but ${other_arch} pins ${other_source}; run make lock for both with one OVN_KUBERNETES_REPO and OVN_KUBERNETES_REF"
     fi
   fi
 fi
@@ -97,8 +110,74 @@ grep -qx "version: ${VERSION}" "${chart_src}/Chart.yaml" ||
 dockerfile="${src}/dist/images/Dockerfile.ubuntu.nv"
 [[ -f "$dockerfile" ]] || die "${REPO} ${COMMIT} has no dist/images/Dockerfile.ubuntu.nv"
 
+# A recipe with an ovn-files-source stage compiles OVN from the ovn-org/ovn commit
+# it pins (ARG OVN_GITREF, on branch-26.09). Its libovsdb models need the 26.09
+# NB and SB schemas, which no Ubuntu package ships, and its schema check fails a
+# uca build. Older commits, such as the 2.4.2 stream's, have no such stage and
+# keep the Ubuntu Cloud Archive's OVN 26.03.
+if grep -Eq '^FROM[[:space:]]+[^[:space:]]+[[:space:]]+[Aa][Ss][[:space:]]+ovn-files-source[[:space:]]*$' "$dockerfile"; then
+  ovn_source=source
+  ovn_gitref="$(sed -n 's/^ARG OVN_GITREF=\([0-9a-f]\{40\}\)$/\1/p' "$dockerfile")"
+  [[ "$ovn_gitref" =~ ^[0-9a-f]{40}$ ]] ||
+    die "${REPO} ${COMMIT} builds OVN from source but its recipe pins no single full OVN_GITREF commit"
+  echo "${CNI}: building OVN from ovn-org/ovn ${ovn_gitref}, pinned by ${REPO} ${COMMIT:0:12}" >&2
+else
+  ovn_source=uca
+fi
+
 mkdir -p "${STAGE}/charts"
 cp -R "$chart_src" "${STAGE}/charts/ovn-kubernetes"
+
+# The fork's scale stream (2.4.99) adds chart values whose defaults keep today's
+# behaviour. A chart that has them gets them set for a 10003-node cluster; the
+# 2.4.2 chart has none, and its values-nke.yaml stays as it was.
+# - transitSwitchRemoteFlood false keeps remote nodes' transit ports out of OVN's
+#   flood flows, which pass OpenFlow's 64 KB limit at about 680 nodes. It needs
+#   OVN 26.03.3 or later, or any 26.09, and enableMulticast false; the chart
+#   enforces the latter.
+# - icRemoteNodeBatchInterval 60 and icRemoteNodeBatchSize 500 make every node
+#   write the remote nodes queued over 60 s, or as soon as 500 are queued, in one
+#   NB and one SB transaction, so a join wave costs about one OVN recompute a
+#   minute instead of one or more per node. A new node becomes reachable up to
+#   60 s later. At 10003 nodes a northd recompute is projected at 21-81 s, and a
+#   shorter window would leave northd no idle time.
+# - podInformerSkipHostNetwork true stops ovnkube-controller watching host-network
+#   pods, every node's ovnkube-node among them.
+# They apply at cluster create, and no cluster setting overrides them: the NVKE
+# controller sends the agent only global.registry. Changing one means new debs, or
+# an edit to the ovnkube-config ConfigMap or the ovnkube-node DaemonSet, and either
+# way every ovnkube-node pod restarts to take it. Turning the remote flood off on a
+# running cluster also rewrites every remote transit port in every zone.
+# The chart's northd backoff (ovnkubeSingleNodeZoneNbdb.northdBackoffIntervalMs)
+# is left at its default, 0, and the helm check below keeps it there. After each
+# run northd waits min(last run, cap) before the next, and that wait also holds
+# back new local pod ports. While northd recomputes back to back in a join wave,
+# a new port waits up to two run times plus min(run time, cap) plus an
+# ovn-controller recompute, and CNI ADD gives up after 120 s. Run 004 measured
+# runs of 15-57 s at 7003 nodes, so a cap near the run time fails pod sandboxes;
+# OVN recommends a cap under 500 ms.
+scale_values=0
+for key in transitSwitchRemoteFlood icRemoteNodeBatchInterval icRemoteNodeBatchSize podInformerSkipHostNetwork; do
+  if grep -q "^  ${key}:" "${chart_src}/values.yaml"; then
+    scale_values=$((scale_values + 1))
+  fi
+done
+# Whole lines, newlines included, spliced into the heredoc below; empty, they
+# leave the file exactly as before.
+scale_global=""
+case "$scale_values" in
+  0) ;;
+  4)
+    [[ "$ovn_source" == source ]] ||
+      die "${REPO} ${COMMIT} has the scale values but its recipe has no ovn-files-source stage; its libovsdb models are generated from the OVN 26.09 schemas, which a uca OVN does not match"
+    scale_global='  transitSwitchRemoteFlood: false
+  icRemoteNodeBatchInterval: 60
+  icRemoteNodeBatchSize: 500
+  podInformerSkipHostNetwork: true
+'
+    ;;
+  *) die "${REPO} ${COMMIT} has ${scale_values} of the 4 scale values values-nke.yaml sets; re-check them against its chart" ;;
+esac
 
 # NVKE's overrides, not the fork's; ovnHelmChartStaged in agent/internal/agent/cni.go
 # keys on this file. OVS runs on the host (checkHostOpenVSwitchReady), so the
@@ -116,7 +195,7 @@ global:
   imageRepositoryPrefix: ${IMAGE_PREFIX}
   useImageDigest: false
   enablePodHostPort: true
-ovnkube-control-plane:
+${scale_global}ovnkube-control-plane:
   ovnkubeControlPlane:
     image:
       tag: "${IMAGE_TAG}"
@@ -140,6 +219,11 @@ EOF
 
 # The embedded image is the only one the node can run without a registry, so a
 # rendered image that is not it is a defect to catch here, not at cluster create.
+# A chart with the scale values must render: without helm, nothing checks they
+# reach ovnkube.conf or that the northd backoff stays 0.
+if [[ -n "$scale_global" ]] && ! command -v helm >/dev/null 2>&1; then
+  die "helm is required to check the scale values in the rendered chart; install helm and run again"
+fi
 if command -v helm >/dev/null 2>&1; then
   manifest="$(helm template ovn "${STAGE}/charts/ovn-kubernetes" \
     -f "${STAGE}/charts/ovn-kubernetes/values.yaml" -f "${STAGE}/charts/ovn-kubernetes/values-nke.yaml" \
@@ -150,6 +234,15 @@ if command -v helm >/dev/null 2>&1; then
     die "the chart renders images other than ${IMAGE_REF}: ${rendered//$'\n'/ }"
   grep -A1 'name: OVNKUBE_POD_HOST_PORT_ENABLE' <<<"$manifest" | grep -q 'value: "true"' ||
     die "the chart does not enable pod hostPort; check global.enablePodHostPort"
+  if [[ -n "$scale_global" ]]; then
+    for want in 'transit-remote-flood=false' 'ic-remote-node-batch-interval=60' 'ic-remote-node-batch-size=500' \
+      'pod-informer-skip-host-network = true'; do
+      grep -qE "^[[:space:]]*${want}[[:space:]]*$" <<<"$manifest" ||
+        die "the chart does not write '${want}' to ovnkube.conf; check the scale values in values-nke.yaml"
+    done
+    grep -A1 'name: OVN_NORTHD_BACKOFF_INTERVAL' <<<"$manifest" | grep -q 'value: "0"' ||
+      die "the chart sets a northd backoff; keep ovnkubeSingleNodeZoneNbdb.northdBackoffIntervalMs at 0 (see above)"
+  fi
 else
   echo "${CNI}: note: helm not found; skipped checking that the chart renders only ${IMAGE_REF}" >&2
 fi
@@ -182,11 +275,12 @@ sed -i "s|^${public_names}\$|dns_names=\${EXTERNAL_DNS_NAMES:-\"kubernetes.defau
 # e2e lane at once. Rewrites the host only; the digests are untouched.
 mirror_dockerfile_bases "$dockerfile"
 
-# Use the NVIDIA recipe with public package sources; its installers require noble.
+# Use the NVIDIA recipe with public DOCA OVS (its installer requires noble) and
+# OVN from the source the recipe supports, chosen above.
 build_image "$src" "$dockerfile" "$IMAGE_REF" \
   --build-arg "BASE_IMAGE=$(image_transport_ref "${UBUNTU_BASE_IMAGE}")" \
   --build-arg "OVS_SOURCE=doca" \
-  --build-arg "OVN_SOURCE=uca" \
+  --build-arg "OVN_SOURCE=${ovn_source}" \
   --build-arg "K8S_VER=v${kubectl_minor}"
 repack_archive
 finish_bundle
