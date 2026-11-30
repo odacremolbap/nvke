@@ -13,9 +13,12 @@ at cluster create. The build machinery is shared with `cni-calico` in
 [`../cni-common/`](../cni-common/README.md); this directory holds only what is
 OVN's: `bundle.sh`, the charts spec and the lock.
 
-Both are built from source: the chart and the image come from NVIDIA's
-[dsx-ai-factory/ovn-kubernetes](https://github.com/dsx-ai-factory/ovn-kubernetes)
-at a commit the lock pins. Nothing is pulled from ghcr.io or Artifactory.
+Both are built from source: the chart and the image come from the
+ovn-kubernetes repository and commit the lock pins. Stream 2.4.2 comes from
+NVIDIA's [dsx-ai-factory/ovn-kubernetes](https://github.com/dsx-ai-factory/ovn-kubernetes),
+and stream 2.4.99 from
+[odacremolbap/ovn-kubernetes](https://github.com/odacremolbap/ovn-kubernetes).
+Nothing is pulled from ghcr.io or Artifactory.
 
 ## The contract with nvke-agent
 
@@ -40,6 +43,31 @@ before `values-nke.yaml`. `bundle.sh` renders the chart with helm when it is ins
 and fails if the result names any image other than the embedded one, so a new
 image key in the fork cannot ship as a registry pull.
 
+For a chart that has the fork's scale values (stream 2.4.99, whose chart
+defaults keep today's behaviour), `values-nke.yaml` also sets them for a
+10003-node cluster: `global.transitSwitchRemoteFlood: false`,
+`global.icRemoteNodeBatchInterval: 60` with `global.icRemoteNodeBatchSize: 500`,
+and `global.podInformerSkipHostNetwork: true`. `bundle.sh` explains each one.
+It leaves the chart's northd backoff
+(`ovnkube-single-node-zone.ovnkubeSingleNodeZoneNbdb.northdBackoffIntervalMs`)
+at 0: during a join wave, a cap near northd's run time delays new pod ports past
+CNI ADD's 120 s limit. The 2.4.2 chart has none of the scale values, so its file
+is unchanged. `bundle.sh` fails when a chart has only some of them, when the
+recipe does not build OVN from source, when the rendered chart does not carry
+each one into `ovnkube.conf`, when it renders a northd backoff other than 0, and
+when helm is not installed to check those two. A uca build cannot serve the
+stream because the fork's libovsdb models are generated from the OVN 26.09
+schemas; the remote flood setting itself needs OVN 26.03.3 or later, or any
+26.09.
+
+The values apply at cluster create, and no cluster setting overrides them: the
+NVKE controller sends the agent only `global.registry` (`installCNIRequest` in
+`controller/internal/temporal/activities/install_cni.go`). Changing one means
+new debs, or an edit to the `ovnkube-config` ConfigMap or the `ovnkube-node`
+DaemonSet, and either way every `ovnkube-node` pod restarts to take it. A small
+cluster on this stream also gets the batching: a new node can take up to 60 s
+to become reachable.
+
 The agent's registry override (`global.registry`, or the server's
 `CniImageRegistry`) rewrites `global.imageRepositoryPrefix`, keeping the path
 after the host.
@@ -49,18 +77,25 @@ and `Conflicts` with `nvke-cni-ovn-charts`: one stream per node.
 
 ## Source
 
-`bundle.sh` fetches the commit the lock names from
-`https://github.com/dsx-ai-factory/ovn-kubernetes.git` with one shallow `git fetch`
+`bundle.sh` fetches the commit the lock names from the GitHub repository on the
+lock's `source` line with one shallow `git fetch`
 and exports the tree with `git archive`. git checks every object against its hash,
 and the lock's `tree` line pins the exported files, so the lock carries no checksum
 of a generated archive: GitHub does not promise stable bytes for one, and its API
 tarball endpoint is rate-limited for anonymous callers. The chart is
 `charts/ovn-kubernetes/` in that tree (upstream's is `helm/ovn-kubernetes/`) and
-the image is built from `dist/images/Dockerfile.ubuntu`, the variant on the
-public `ubuntu` base. The `ubuntu-nv-image` variant needs Artifactory and is not
-built here.
+the image is built from `dist/images/Dockerfile.ubuntu.nv` on the public
+`ubuntu:24.04` base, with OVS from public DOCA (`OVS_SOURCE=doca`) and no
+Artifactory. OVN comes from the source the locked commit's recipe supports. A
+recipe with an `ovn-files-source` stage (stream 2.4.99) compiles OVN from the
+ovn-org/ovn commit it pins in `OVN_GITREF`, on branch-26.09
+(`OVN_SOURCE=source`); its generated libovsdb models need the 26.09 schemas,
+and its schema check fails a build whose OVN does not match them. Older recipes,
+such as 2.4.2's, install the Ubuntu Cloud Archive's OVN 26.03
+(`OVN_SOURCE=uca`). The build log names the OVN commit, and
+`ovn-northd --version` in the image carries `-g` and its first 12 characters.
 
-The lock pins the source, not the image: the `Dockerfile.ubuntu` build runs
+The lock pins the source, not the image: the image build runs
 `apt-get` and fetches the kubectl key, so no registry digest exists to pin. The
 Go and Ubuntu base images are pinned by index digest and the build pins
 timestamps, but the fork's apt layer and Go binaries still differ between two
@@ -69,8 +104,8 @@ commit, arch and build arguments, and a second build reuses it. That is what let
 `make repro-check` show the packaging is deterministic; it does not show the
 image rebuilds identically. Delete `DIST_DIR` to force a fresh image build.
 
-The fork's `Dockerfile.ubuntu` leaves out four things its chart needs, so `bundle.sh` builds from
-a copy of it that adds them to the runtime layer: the node liveness and readiness scripts the chart
+The fork's plain `Dockerfile.ubuntu` leaves out four things its chart needs, which is why
+`bundle.sh` builds the `.nv` recipe: the node liveness and readiness scripts the chart
 runs as probes from `/root` (without them kubelet kills `ovnkube-controller` every two minutes),
 `ncat` and `nslookup` (`dnsutils`), which the readiness script runs (without them it exits
 "command not found" and `ovnkube-node` is never Ready, so a template change makes the DaemonSet
@@ -92,12 +127,26 @@ Linux only; on macOS `prepare-ovn-assets.sh` runs it in a Linux container that b
 `dpkg-scanpackages` when it finishes. `make repro-check` builds twice and
 compares every `.deb` byte-for-byte.
 
+A stream other than the agent's default needs `DEB_REVISION` set to the stream:
+
+```bash
+make debs OUT_DIR=/absolute/path OVN_STREAMS=2.4.99 DEB_REVISION=2.4.99
+```
+
+The package's version is `DEB_REVISION`, which defaults to 1
+(`../cni-common/deb.mk`). The controller installs the default stream without a
+version, but pins any other stream to its own version
+(`nvke-cni-ovn-charts-2.4.99=2.4.99`), and apt finds no package at that version
+when the revision is 1.
+
 The build needs `git` and network access to github.com for the source. The image
 build needs docker with buildx, nerdctl or podman (`OCI_BIN=nerdctl` or `podman`), and
-network access to `quay.io` (the Go builder), Docker Hub (`ubuntu`), the Ubuntu
-archive and pkgs.k8s.io. Override the bases with `OVN_BUILDER_IMAGE` and
-`OVN_UBUNTU_BASE_IMAGE`. A build for the other architecture runs under
-emulation.
+network access to Docker Hub (the Go builder and `ubuntu`), the Ubuntu archive, the
+DOCA repository and pkgs.k8s.io, plus the Ubuntu Cloud Archive for a uca OVN or
+github.com (`ovn-org/ovn` and `openvswitch/ovs`) for a source-built one. Override
+the Ubuntu base with `OVN_UBUNTU_BASE_IMAGE`. A build for the other architecture
+runs under emulation, where compiling OVN is far slower, so build each
+architecture on a native host.
 
 ## Bumping the stream
 
@@ -115,6 +164,12 @@ git diff -- lock
 can advance between the two runs, so resolve it once and pass the full commit to
 both (`bundle.sh` fails a build whose two locks pin different commits). Keep the
 default stream in step with `defaultOvnCniChartStream` in `agent/internal/agent/cni.go`.
+
+`OVN_KUBERNETES_REPO` locks a commit from another GitHub repository (default
+`dsx-ai-factory/ovn-kubernetes`), and the lock records it on its `source` line.
+A build reads the repository from the lock, not the environment, so one run can
+build streams locked to different repositories. A build with
+`OVN_KUBERNETES_REPO` set to a repository other than the lock's fails.
 
 ## Size
 
