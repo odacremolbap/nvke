@@ -107,10 +107,10 @@ NVKE admits callers by group. Every admitted caller can call every endpoint unti
 | Management cluster API VIP | Bootstrap | Required for more than one node, and for one node with `infra.provider: nico`. |
 | SPIFFE trust domain | Node preparation | One value in the node user data, the site spec and the install values. If the site spec leaves it unset, `nvkectl` uses `nvkectl-bootstrap.nke.local`, which does not match your nodes. |
 | Node CPU architecture | Image build | The node image and the SPIRE TPM attestor checksum are per architecture. |
-| Workload cluster Container Network Interface (CNI) plugin and networks | Cluster creation | `ovn-kubernetes`. Pod and service ranges default to `192.168.0.0/16` and `10.96.0.0/12`. |
+| Workload cluster Container Network Interface (CNI) plugin and networks | Cluster creation | `ovn-kubernetes`. Pod and service ranges default to `192.168.0.0/16` and `10.96.0.0/12`. Other ranges need `cniPlugin: ovn-kubernetes` set in the request. |
 | Workload cluster etcd encryption | Cluster creation | `etcdEncrypted` has no default. You can turn encryption on later, never off. |
 | Workload cluster API VIP | Cluster creation | Without one, or a `controlPlaneEndpoint` that you operate yourself, the control plane has one node that you cannot scale, upgrade or replace. Adding a VIP means recreating the cluster. |
-| NICo identifiers | Cluster or node pool creation | A cluster's `orgID`, `siteID` and `vpcID`, and a node pool's `instanceTypeID`, InfiniBand partition and NVLink logical partition. |
+| NICo identifiers | Cluster or node pool creation | A cluster's `orgID`, `siteID` and `vpcID`, and a node pool's `instanceTypeID` and InfiniBand partition. A node pool's NVLink logical partition can be set or replaced later, but not cleared. |
 | Releases | When applied | `MachineImage`, `ClusterRelease` and `NodePoolRelease` resources are immutable. To change an image or its user data, publish a release with a new name. |
 
 ## Fill in your values

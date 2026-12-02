@@ -17,7 +17,7 @@ This page describes how to add, scale and delete the worker node pools of an NVI
    nvkectl get nodepools --cluster <WORKLOAD_CLUSTER>
    ```
 
-   `<WORKLOAD_CLUSTER>` is the workload cluster's name. The table shows each pool's `NAME`, `DESIRED` node count, `K8S VERSION`, `STATUS` (`Provisioning`, `Provisioned`, `Deleting` or `Unknown`) and `ID`. Add `-o yaml` and a pool name to see one pool's full settings, including its `nico` block.
+   `<WORKLOAD_CLUSTER>` is the workload cluster's name. The table shows each pool's `NAME`, `CLUSTER`, `DESIRED` node count, `K8S VERSION`, `CP` (`true` for a control-plane pool), `STATUS` (`Provisioning`, `Provisioned`, `Deleting` or `Unknown`) and `ID`. Add `-o yaml` and a pool name to see one pool's full settings, including its `nico` block.
 
 2. List the nodes of one pool.
 
@@ -67,7 +67,7 @@ A node pool is a group of worker nodes that share an NVIDIA Infra Controller (NI
    - `<VPC_PREFIX_ID>`: a NICo virtual private cloud (VPC) prefix. Give exactly one of `vpcPrefixIDs` (sites with native networking) or `subnetIDs`.
    - `recycleBudget`: how many nodes auto mode may mark for replacement at once. See [Control automatic node replacement](#control-automatic-node-replacement).
 
-   Optional fields include `configProfile`, `sshKeyGroupIDs`, `systemReservedMemory` (default `16Gi`), `kubeReservedMemory` (default `2Gi`), `nodeLabels` and `nodeTaints`.
+   Optional fields include `sshKeyGroupIDs`, `systemReservedMemory` (default `16Gi`), `kubeReservedMemory` (default `2Gi`), `nodeLabels` and `nodeTaints`. `configProfile` is deprecated: NVKE runs only a profile's node removal hooks.
 
    - `nodeLabels` is a map of label keys to values, and `nodeTaints` a list of taints, each with a `key`, an optional `value` and an `effect` of `NoSchedule`, `PreferNoSchedule` or `NoExecute`. Both are fixed at creation.
    - They are applied to each node after it joins, before workloads can schedule on it. NVKE does not correct changes made to them outside NVKE afterwards, such as a label removed with `kubectl`.

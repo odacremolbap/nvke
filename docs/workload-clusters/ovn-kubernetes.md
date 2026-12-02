@@ -117,7 +117,7 @@ The `nvke-cni-ovn-images-<CNI_VERSION>` Debian package normally preloads the OVN
    cniVersion: 2.4.2
    ```
 
-   If omitted, the CNI defaults to `ovn-kubernetes` and its version defaults to `2.4.2`.
+   If omitted, the CNI defaults to `ovn-kubernetes` and its version defaults to `2.4.2`. A workload cluster with pod or service ranges other than the defaults must set `cniPlugin: ovn-kubernetes`: the create request is rejected without it.
 
 2. Create the cluster through the normal NVKE workflow.
 

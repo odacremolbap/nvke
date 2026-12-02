@@ -75,7 +75,7 @@ The cluster spec is a YAML file that describes the cluster, its control plane an
 
    | Field | Default | Notes |
    |---|---|---|
-   | `cniPlugin` | `ovn-kubernetes` | `cniVersion` defaults to `2.4.2`, the version the node image carries. |
+   | `cniPlugin` | `ovn-kubernetes` | `cniVersion` defaults to `2.4.2`, the version the node image carries. Set it explicitly to use pod or service ranges other than the defaults: without it, the request is rejected. |
    | `etcdEncrypted` | None, required | Encrypts etcd at rest. You can turn encryption on later, but not off. |
    | `controlPlaneVIP` | None | Without a VIP or a `controlPlaneEndpoint`, the API endpoint is the first control-plane node's IP. By default, `desiredCount` must be `1`, and you cannot later scale the control plane above one node, upgrade it or replace its nodes. The [development override](#change-cluster-settings-after-creation) permits those operations without either. Recreate the cluster to add a VIP. |
    | `controlPlaneEndpoint` | None | An API endpoint that NVKE does not manage, in place of `controlPlaneVIP`. Set `type` to `External`, which is the only type, and give `external.host` and, if it is not `6443`, `external.port`. The host is a lowercase DNS name, or an IPv4 address that is unicast, not loopback or link-local, and outside the pod and service CIDRs. NVKE gives `host:port` to kubeadm as the control-plane endpoint, adds the host to the API server certificate and runs no `kube-vip`. The cluster can scale, upgrade and replace control-plane nodes as with a VIP. A request with both fields is rejected, and the endpoint cannot change after creation. [Before you begin](#before-you-begin) says what the endpoint must do, and the example after this table shows the form. |

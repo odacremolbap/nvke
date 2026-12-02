@@ -29,7 +29,7 @@ NVKE runs every Kubernetes component with the upstream default feature gates for
 | Alpha | Disabled | Alpha gates are off by default upstream. NVKE does not enable any. |
 | Beta API versions | The upstream default | NVKE does not set `--runtime-config`, so beta API versions that are off by default upstream stay off. |
 
-The NVKE API and the site spec have no field to change a feature gate. The [Kubernetes feature gates reference](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) lists each gate's stage and default for every Kubernetes version.
+A workload cluster can set gates on `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` at creation, through `feature-gates` in each component's `extraArgs`, and cannot change them later. NVKE merges them with the gates it sets and refuses `AllAlpha` and `AllBeta`; see [Create a workload cluster](../workload-clusters/create.md). The site spec has no field to change a feature gate, and no field sets the kubelet's or kube-proxy's gates. The [Kubernetes feature gates reference](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) lists each gate's stage and default for every Kubernetes version.
 
 ## Container networking
 
