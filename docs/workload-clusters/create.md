@@ -105,12 +105,44 @@ The cluster spec is a YAML file that describes the cluster, its control plane an
    | `controlPlaneConfig.maxSurge` | `0` | Extra control-plane nodes allowed during a rollout: `0` or `1`. |
    | `controlPlaneConfig.systemReservedMemory` | `16Gi` | Memory the kubelet reserves for system daemons. |
    | `controlPlaneConfig.nodeLabels` | None | Labels applied to each control-plane node after it joins. Set at creation; updating them is not supported, see [Preview status and known limitations](../overview/preview-status.md#workload-clusters-and-node-pools). Control-plane nodes take no custom taints. |
-   | `nico.configProfile` (control plane or node pool) | None | Optional. Without one, the nodes run no config profile hooks. |
+   | `controlPlaneConfig.machineLabels`, `machineAnnotations` | None | Labels and annotations on each control-plane Cluster API Machine, including scale-out and replacement Machines. Set at creation and not reconciled later. Keys under `nvke.nvidia.com`, `nke.nvidia.com`, `nke.io`, `kubernetes.io`, `k8s.io`, `cluster.x-k8s.io` and their subdomains need an entry in the management plane's `machineMetadataAllowlistedLabelKeys` or `machineMetadataAllowlistedAnnotationKeys`. |
+   | `controlPlaneConfig.autoScaleDownDisabled` | `false` | When `true`, lowering `desiredCount` leaves the extra control-plane nodes in place. Automatic scale-down never takes the control plane below three nodes. |
+   | `controlPlaneConfig.nodeRebalanceDisabled` | `false` | When `false`, NVKE moves the control plane onto the more-preferred types of `instanceTypePreference`: it adds a node of a more-preferred type, then removes the node on the less-preferred type. When `true`, nodes stay on their instance types. |
+   | `controlPlaneConfig.provisioningMonitorDisabled` | `false` | Has no effect on control-plane nodes: NVKE replaces only worker nodes that stay in provisioning past the timeout, as described in [Manage node pools](node-pools.md). |
+   | `controlPlaneConfig.nodeAgentConfig.version` | None | An exact `nvke-agent` release, such as `v0.1.33`, that NVKE installs on the control-plane nodes without replacing them. It needs `nodeAgent.updateMethod` set in the management plane's configuration. Empty, NVKE does not update the agent. |
+   | `enableCPNodeRecycling` | `false` | When `true`, control-plane upgrades and configuration changes replace control-plane nodes automatically. You can change it later, as described in [Change cluster settings after creation](#change-cluster-settings-after-creation). |
+   | `nico.configProfile` (control plane or node pool) | None | Deprecated. NVKE runs no config profile hook while it provisions a node. It runs the profile's `beforeRemoveNode` and `afterRemoveNode` hooks when it removes a node. |
    | `nodePools[].nodeNamePrefix` | None, required | Node names are `<WORKLOAD_CLUSTER>-<nodeNamePrefix>-<NNNN>` and must fit in 63 characters. |
    | `nodePools[].systemReservedMemory` | `16Gi` | `kubeReservedMemory` defaults to `2Gi`. |
    | `nodePools[].nico.diskSelectionStrategy` | `smallest` | The disk the OS is installed on: `smallest` or `largest`. |
 
    Node pools also take `recycleBudget` and `autoModeDisabled`, and accept `nodeLabels` and `nodeTaints`, which are applied to each node when it joins. [Manage node pools](node-pools.md) describes them. You can create the cluster with no `nodePools` and add pools later.
+
+4. Optional: add flags for the Kubernetes API server, controller manager or scheduler under `controlPlaneConfig`.
+
+   ```yaml
+   controlPlaneConfig:
+     apiServer:
+       extraArgs:
+         max-requests-inflight: "800"
+         max-mutating-requests-inflight: "400"
+     controllerManager:
+       extraArgs:
+         kube-api-qps: "100"
+         kube-api-burst: "200"
+   ```
+
+   Each `extraArgs` maps a flag name, without the leading `--`, to its value. Values are strings, so quote numbers. `scheduler.extraArgs` takes kube-scheduler flags the same way. The first control-plane node gets the flags at `kubeadm init`, and control-plane nodes that join later read them from the cluster's kubeadm configuration. A flag that kubeadm sets by default takes your value. The cluster response returns the flags under `controlPlaneConfig`.
+
+   The flags are fixed at creation: the update request does not take them. The create request is rejected with `400` for a flag name that is not lowercase words joined by hyphens, and for a flag that NVKE sets on that component:
+
+   | Component | Flags NVKE sets |
+   |---|---|
+   | `apiServer` | `enable-admission-plugins`, `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize`, `kubelet-certificate-authority`, `etcd-compaction-interval`, `profiling`, `bind-address`, `service-account-extend-token-expiration`, `tls-cipher-suites`, `shutdown-delay-duration`, `shutdown-send-retry-after`, `shutdown-watch-termination-grace-period`, `encryption-provider-config`, `encryption-provider-config-automatic-reload`, `authentication-config` |
+   | `controllerManager` | `profiling`, `bind-address`, `secondary-node-eviction-rate`, `large-cluster-size-threshold`, `terminated-pod-gc-threshold` |
+   | `scheduler` | `profiling`, `bind-address` |
+
+   `feature-gates` is merged with the gates NVKE sets. A request is rejected if its value does not parse as `Name=true` or `Name=false` entries separated by commas, if it contradicts a gate NVKE sets, or if it names `AllAlpha` or `AllBeta`. NVKE does not check flags or gates against the Kubernetes version, so check that the component's version accepts each one.
 
 ## Create the cluster
 
@@ -223,7 +255,7 @@ You change three cluster settings after creation with `nvkectl patch cluster`, w
 
 `enableOidc` requires Kubernetes 1.30.0 or later and turns on the shared OIDC provider that the `nvkeOIDCAuth` chart values configure. The install in [Run NVKE end to end on one machine](../get-started/local-site.md) configures it for the management cluster's SPIRE server and sets `nvkeOIDCAuth.enabled` to `false`, so new clusters start without it and the `enableOidc` patch is accepted. Try `enableOidc` on one cluster before you rely on it. [Configure OIDC for workload clusters](oidc.md) describes the shared provider, and the fleet-wide providers that a cluster gets only at creation.
 
-The same `PATCH` also takes `controlPlaneKubernetesVersion`, to upgrade the control plane, as described in [Upgrade a workload cluster's Kubernetes version](upgrade.md), and `controlPlaneConfig`, to change the control-plane node count or release. An upgrade, a node count above one and a release change each require `controlPlaneVIP` or `controlPlaneEndpoint` by default.
+The same `PATCH` also takes `controlPlaneKubernetesVersion`, to upgrade the control plane, as described in [Upgrade a workload cluster's Kubernetes version](upgrade.md), and `controlPlaneConfig`, to change the control-plane node count, `maxSurge`, the release, `systemReservedMemory`, `nodeAgentConfig`, `autoScaleDownDisabled`, `nodeRebalanceDisabled` or `provisioningMonitorDisabled`. `controlPlaneConfig` in a `PATCH` does not take `nodeLabels`, `machineLabels`, `machineAnnotations` or the components' `extraArgs`. An upgrade, a node count above one and a release change each require `controlPlaneVIP` or `controlPlaneEndpoint` by default.
 
 A dedicated development NVKE controller can set
 `allowControlPlaneWithoutVIP: true` in its controller configuration file.
